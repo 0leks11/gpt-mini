@@ -51,6 +51,11 @@ def verify_candidate(data, directory):
     result = evaluate_manifest(data)
     if result["artifact_bytes"] > MAX_TOTAL_BYTES:
         raise ValueError("candidate exceeds verifier bound")
+    # Normalize trailing separators and "." so the final component is checked
+    # by O_NOFOLLOW. Reject ".." rather than changing its meaning across symlinks.
+    if not directory or ".." in directory.split(os.sep):
+        raise ValueError("invalid directory path")
+    directory = os.path.normpath(directory)
     # The directory path comes from the caller, never from input JSON.
     dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:

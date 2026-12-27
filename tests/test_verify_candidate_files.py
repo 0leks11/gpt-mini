@@ -93,6 +93,21 @@ class VerifyCandidateFiles(unittest.TestCase):
         link.symlink_to(self.root, target_is_directory=True)
         self.reject(link)
 
+    def test_directory_symlink_with_trailing_separator_or_dot(self):
+        link = self.root.parent / "linked"
+        link.symlink_to(self.root, target_is_directory=True)
+        for suffix in ("/", "/.", "/./"):
+            with self.subTest(suffix=suffix):
+                self.reject(str(link) + suffix)
+
+    def test_real_directory_trailing_separator_or_dot(self):
+        for suffix in ("/", "/.", "/./"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self.invoke(str(self.root) + suffix).returncode, 0)
+
+    def test_parent_component_rejected(self):
+        self.reject(str(self.root.parent) + "/../" + self.root.parent.name + "/candidate")
+
     def test_invalid_manifest_before_open(self):
         self.manifest["artifacts"][0]["id"] = "../outside"
         self.reject()
