@@ -247,3 +247,30 @@ printf '%s\n' '{"available_bytes":29,"staging_bytes":7,"rollback_extra_bytes":0,
 Бесплатные внешние модели при этом запуске не дали результата:
 NVIDIA timeout, Numes HTTP 429, OpenCode free-tier 429 (пауза 4010 с).
 Код реализован Dot самостоятельно; модельный ответ не приписывается.
+
+### S0: расчёт staging из manifest кандидата (27.12.2026)
+
+[check_candidate_manifest.py](../../scripts/check_candidate_manifest.py)
+принимает JSON со списком артефактов, явным запасом на доставку
+(delivery_overhead_bytes) и остальными полями бюджета (без staging_bytes).
+Получает staging как сумму размеров всех отдельных файлов плюс накладные
+расходы доставки и передаёт результат в проверку flash:
+
+```sh
+printf '%s\n' '{"available_bytes":40,"rollback_extra_bytes":3,"growth_bytes":2,"reserve_bytes":8,"metadata_bytes":1,"delivery_overhead_bytes":6,"artifacts":[{"id":"runtime","role":"runtime","size_bytes":20,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}' | python3 scripts/check_candidate_manifest.py
+```
+
+Пример синтетический. Поле id — уникальное логическое имя, не путь;
+role — runtime, helper, soloist, loader, library, wrapper,
+public_config_template или kws_model. Две разные поставляемые копии с одним
+SHA-256 считаются отдельно. Секреты, пользовательские файлы и их хеши не
+включаются. Ввод ограничен 64 KiB и 256 артефактами; дубликаты, отсутствующие
+поля и неверные размеры отклоняются. Коды возврата 0/1/2 те же, что у flash gate.
+
+Проверяются структура и заявленные размеры, а не содержимое файлов,
+полнота пакета или реальный SHA-256 на диске. Данные для будущего manifest
+необходимо получить проверенным read-only способом на хосте; реальный
+стaging peak, rollback и состояние flash остаются воротами перед деплоем.
+10 новых CLI-тестов, 34/34 всего; Kimi в 19:29 по Грузии всё ещё недоступен,
+DeepSeek в периоде бесплатного rate limit. Код написан локально Dot без
+использования результата сторонней модели.
