@@ -9,7 +9,7 @@ import unittest
 import uuid
 
 from test_operational_receiver_prototype import (
-    IdentityStoreFixture, OLD, ReceiverPrototype, batch, send,
+    IdentityStoreFixture, OLD, NEXT, ReceiverPrototype, batch, send,
 )
 
 
@@ -106,6 +106,30 @@ class ReceiverStorageFaultTests(unittest.TestCase):
                 self.assertEqual(stored_body, changed)
                 self.assertEqual(stored_digest, hashlib.sha256(body).digest())
                 self.assertNotEqual(hashlib.sha256(stored_body).digest(), stored_digest)
+                with self.assertRaises(ValueError):
+                    ReceiverPrototype(store, (OLD,))
+            self.assertEqual(path.read_bytes(), raw[:offset] + changed + raw[offset + len(body):])
+
+    def test_startup_detects_valid_json_body_tampering_and_preserves_tombstones(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identifier = str(uuid.uuid4())
+            body = batch(identifier, "voice_ready")
+            with IdentityStoreFixture(directory) as store, ReceiverPrototype(store, (OLD, NEXT)) as server:
+                self.assertEqual(send(server, identifier, body), (204, [identifier], b""))
+                # A different valid JSON envelope with the same identifier must
+                # fail startup if its persisted digest still belongs to the old body.
+                store.connection.execute("UPDATE namespaced_receipts SET body=?",
+                                         (batch(identifier, "voice_unavailable"),))
+                path = store.path
+            with IdentityStoreFixture(directory) as store:
+                with self.assertRaisesRegex(ValueError, "digest"):
+                    ReceiverPrototype(store, (OLD,))
+                store.connection.execute("UPDATE namespaced_receipts SET body=?", (body,))
+                store.advance(2)
+            with IdentityStoreFixture(directory) as store, ReceiverPrototype(store, (NEXT,)) as server:
+                self.assertEqual(send(server, identifier, body, key=NEXT), (204, [identifier], b""))
+                self.assertEqual(store.count(), 1)
+
 
 
 if __name__ == "__main__":

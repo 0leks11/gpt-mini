@@ -5,14 +5,62 @@ no entry point, real key loader, or listener until explicitly constructed.
 One thread owns the listener and store, including fixture clock advances.
 """
 from dataclasses import dataclass
+import hashlib
 import hmac
 import re
 import sqlite3
+import uuid
 
 from operational_collector_fixture import (
-    AUTH_DOMAIN, AUTH_HEADER, BODY_CAP, CollectorHandler, LoopbackCollector,
+    AUTH_DOMAIN, AUTH_HEADER, BODY_CAP, CollectorHandler, LoopbackCollector, validate_body,
 )
-from operational_identity_store_fixture import IdentityStoreFixture, MAX_TICK, Outcome
+from operational_identity_store_fixture import (
+    DEDUP_TICKS, RECEIPT_TICKS, TOMBSTONES_PER_DEVICE, IdentityStoreFixture, MAX_TICK, Outcome,
+)
+
+
+def verify_startup_integrity(store):
+    """Check bounded synthetic persisted invariants before accepting traffic.
+
+    A tombstone has no original payload, so its digest cannot be independently
+    rederived. This is accidental-corruption detection, not authenticity proof.
+    """
+    db = store.connection
+    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+        raise ValueError("fixture database structure invalid")
+    clock = db.execute("SELECT singleton,tick,blocked FROM trusted_clock").fetchall()
+    if len(clock) != 1:
+        raise ValueError("fixture clock invalid")
+    singleton, tick, blocked = clock[0]
+    if (singleton != 1 or type(tick) is not int or not 0 <= tick <= MAX_TICK
+            or type(blocked) is not int or blocked not in (0, 1)):
+        raise ValueError("fixture clock invalid")
+    counts = {}
+    rows = db.execute("""
+        SELECT device,batch_id,body,digest,receipt_until,dedup_until
+        FROM namespaced_receipts LIMIT ?
+    """, (2 * TOMBSTONES_PER_DEVICE + 1,))
+    for device, identifier, body, digest, receipt_until, dedup_until in rows:
+        counts[device] = counts.get(device, 0) + 1
+        try:
+            valid_id = str(uuid.UUID(identifier)) == identifier
+        except (ValueError, TypeError, AttributeError):
+            valid_id = False
+        if (device not in ("device-a", "device-b") or not valid_id
+                or counts[device] > TOMBSTONES_PER_DEVICE
+                or type(digest) is not bytes or len(digest) != 32
+                or type(receipt_until) is not int or type(dedup_until) is not int
+                or receipt_until < RECEIPT_TICKS
+                or dedup_until - receipt_until != DEDUP_TICKS - RECEIPT_TICKS
+                or not tick < dedup_until <= MAX_TICK
+                or receipt_until - RECEIPT_TICKS > tick
+                or (body is None) != (receipt_until <= tick)):
+            raise ValueError("fixture receipt invariant invalid")
+        if body is not None:
+            validate_body(body, identifier)
+            if not hmac.compare_digest(hashlib.sha256(body).digest(), digest):
+                raise ValueError("fixture receipt digest invalid")
+
 
 
 @dataclass(frozen=True, repr=False)
@@ -98,6 +146,7 @@ class ReceiverPrototype(LoopbackCollector):
                 raise ValueError("invalid synthetic key set")
             slots.add(key.slot)
             secrets.add(key.secret)
+        verify_startup_integrity(store)
         self._keys = tuple(keys)
         super().__init__(store, ReceiverHandler)
 
