@@ -24,3 +24,10 @@ proof. Sampled main+journal peaks are not a production quota guarantee.
 
 Next: explicit persistent receiver-only filesystem admission and startup
 integrity policy, verified on a disposable Linux target. No firmware change.
+
+Additional payload corruption case (single synthetic byte changed on disk):
+SQLite's integrity_check returned ok, while the stored SHA-256 disagreed
+with the actual body. Startup must validate both structural integrity and
+application-level invariants. This is a demonstrated gap, not a fix.
+Standalone public suite 23/23; the three storage-fault tests also passed
+on isolated ARMv7 Linux.
