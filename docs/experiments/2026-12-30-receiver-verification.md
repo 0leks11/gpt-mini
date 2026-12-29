@@ -38,3 +38,11 @@ single read snapshot. A blocked clock continues to deny authenticated
 writes. Standalone suite 26/26, isolated ARMv7 storage faults 6/6.
 No claim of tamper-proof storage: a writer who can recompute a digest or
 restore an older DB can defeat unkeyed application-level checks.
+
+Fixed fixture DDL is now pinned; an altered table, unexpected trigger,
+or already-existing empty/tableless database cannot start or silently reset
+the clock. Live receipt digest corruption also refuses 204 on replay and
+prevents expiry from discarding the invalid body. Standalone suite 29/29,
+ARMv7 storage fault 9/9 and nested fixture 10/10 (also 10/10 on Mac).
+Production provisioning, deliberate migration, trusted restoration, mount
+and filesystem race handling remain separate acceptance gates.
