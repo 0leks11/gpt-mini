@@ -26,27 +26,40 @@ def verify_startup_integrity(store):
     rederived. This is accidental-corruption detection, not authenticity proof.
     """
     db = store.connection
+    # A single read snapshot also prevents an external reader/admin connection
+    # from advancing the clock between the clock and receipt queries.
+    db.execute("BEGIN")
+    try:
+        _verify_startup_snapshot(db)
+    finally:
+        db.execute("ROLLBACK")
+
+
+def _verify_startup_snapshot(db):
     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
         raise ValueError("fixture database structure invalid")
     clock = db.execute("SELECT singleton,tick,blocked FROM trusted_clock").fetchall()
     if len(clock) != 1:
         raise ValueError("fixture clock invalid")
     singleton, tick, blocked = clock[0]
-    if (singleton != 1 or type(tick) is not int or not 0 <= tick <= MAX_TICK
+    if (type(singleton) is not int or singleton != 1 or type(tick) is not int or not 0 <= tick <= MAX_TICK
             or type(blocked) is not int or blocked not in (0, 1)):
         raise ValueError("fixture clock invalid")
     counts = {}
+    seen = set()
+    allowed_devices = frozenset(("device-a", "device-b"))
     rows = db.execute("""
         SELECT device,batch_id,body,digest,receipt_until,dedup_until
         FROM namespaced_receipts LIMIT ?
-    """, (2 * TOMBSTONES_PER_DEVICE + 1,))
+    """, (len(allowed_devices) * TOMBSTONES_PER_DEVICE + 1,))
     for device, identifier, body, digest, receipt_until, dedup_until in rows:
         counts[device] = counts.get(device, 0) + 1
         try:
             valid_id = str(uuid.UUID(identifier)) == identifier
         except (ValueError, TypeError, AttributeError):
             valid_id = False
-        if (device not in ("device-a", "device-b") or not valid_id
+        if (device not in allowed_devices or not valid_id
+                or (device, identifier) in seen
                 or counts[device] > TOMBSTONES_PER_DEVICE
                 or type(digest) is not bytes or len(digest) != 32
                 or type(receipt_until) is not int or type(dedup_until) is not int
@@ -56,8 +69,10 @@ def verify_startup_integrity(store):
                 or receipt_until - RECEIPT_TICKS > tick
                 or (body is None) != (receipt_until <= tick)):
             raise ValueError("fixture receipt invariant invalid")
+        seen.add((device, identifier))
         if body is not None:
-            validate_body(body, identifier)
+            if type(body) is not bytes or validate_body(body, identifier) != identifier:
+                raise ValueError("fixture receipt body invalid")
             if not hmac.compare_digest(hashlib.sha256(body).digest(), digest):
                 raise ValueError("fixture receipt digest invalid")
 

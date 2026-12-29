@@ -120,7 +120,6 @@ class ReceiverStorageFaultTests(unittest.TestCase):
                 # fail startup if its persisted digest still belongs to the old body.
                 store.connection.execute("UPDATE namespaced_receipts SET body=?",
                                          (batch(identifier, "voice_unavailable"),))
-                path = store.path
             with IdentityStoreFixture(directory) as store:
                 with self.assertRaisesRegex(ValueError, "digest"):
                     ReceiverPrototype(store, (OLD,))
@@ -130,6 +129,36 @@ class ReceiverStorageFaultTests(unittest.TestCase):
                 self.assertEqual(send(server, identifier, body, key=NEXT), (204, [identifier], b""))
                 self.assertEqual(store.count(), 1)
 
+
+
+    def test_startup_rejects_missing_primary_key_with_duplicate_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identifier = str(uuid.uuid4())
+            body = batch(identifier, "voice_ready")
+            with IdentityStoreFixture(directory) as store, ReceiverPrototype(store, (OLD,)) as server:
+                self.assertEqual(send(server, identifier, body), (204, [identifier], b""))
+                db = store.connection
+                db.execute("ALTER TABLE namespaced_receipts RENAME TO original_receipts")
+                db.execute("CREATE TABLE namespaced_receipts AS SELECT * FROM original_receipts")
+                db.execute("INSERT INTO namespaced_receipts SELECT * FROM original_receipts")
+                db.execute("DROP TABLE original_receipts")
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                self.assertEqual(store.count(), 2)
+                with self.assertRaisesRegex(ValueError, "invariant"):
+                    ReceiverPrototype(store, (OLD,))
+                self.assertFalse(db.in_transaction)
+                self.assertEqual(store.count(), 2)
+
+    def test_startup_blocked_clock_remains_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identifier = str(uuid.uuid4())
+            body = batch(identifier, "voice_ready")
+            with IdentityStoreFixture(directory) as store:
+                store.advance(2)
+                store.advance(1)
+            with IdentityStoreFixture(directory) as store, ReceiverPrototype(store, (NEXT,)) as server:
+                self.assertEqual(send(server, identifier, body, key=NEXT), (503, [], b""))
+                self.assertEqual(store.count(), 0)
 
 
 if __name__ == "__main__":
