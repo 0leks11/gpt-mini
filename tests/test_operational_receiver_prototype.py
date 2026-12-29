@@ -11,7 +11,7 @@ import unittest
 import uuid
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "mini-assistant" / "scripts")]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts" / "telemetry-fixtures")]
 
 from operational_identity_store_fixture import IdentityStoreFixture
 from operational_receiver_prototype import FixtureKey, ReceiverPrototype

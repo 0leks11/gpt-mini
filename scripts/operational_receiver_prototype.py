@@ -1,6 +1,6 @@
 """Opt-in loopback prototype composing the existing synthetic receiver fixtures.
 
-Requires the nested mini-assistant/scripts directory on PYTHONPATH. There is
+Requires the standalone scripts/telemetry-fixtures directory on PYTHONPATH. There is
 no entry point, real key loader, or listener until explicitly constructed.
 One thread owns the listener and store, including fixture clock advances.
 """
