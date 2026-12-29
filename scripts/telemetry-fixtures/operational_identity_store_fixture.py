@@ -97,6 +97,7 @@ class IdentityStoreFixture:
         if (not stat.S_ISDIR(metadata.st_mode) or stat.S_IMODE(metadata.st_mode) != 0o700
                 or metadata.st_uid != os.geteuid()):
             raise ValueError("private owner fixture directory required")
+        self.storage_blocked = False
         new_file = not (directory / "identity.sqlite").exists()
         self.path, self.connection = _open_fixture_database(directory, "identity.sqlite")
         try:
@@ -141,10 +142,19 @@ class IdentityStoreFixture:
     def count(self):
         return self.connection.execute("SELECT count(*) FROM namespaced_receipts").fetchone()[0]
 
+    def _block_storage(self):
+        # The damaged database cannot be trusted to persist its own incident.
+        # This latch is process-local; reopening still needs a full startup
+        # integrity check and explicitly authorized recovery in production.
+        self.storage_blocked = True
+        return Outcome.STORAGE_CORRUPT
+
     def advance(self, tick):
         """Trusted synthetic admin clock update, not incoming request time."""
         if type(tick) is not int or not 0 <= tick <= MAX_TICK:
             raise ValueError("invalid synthetic clock")
+        if self.storage_blocked:
+            return Outcome.STORAGE_CORRUPT
         with self._transaction() as db:
             current, blocked = self._clock(db)
             if blocked:
@@ -159,7 +169,7 @@ class IdentityStoreFixture:
                 "SELECT batch_id,body,digest FROM namespaced_receipts WHERE body IS NOT NULL"
             ):
                 if not live_receipt_valid(identifier, body, digest):
-                    return Outcome.STORAGE_CORRUPT
+                    return self._block_storage()
             db.execute("UPDATE trusted_clock SET tick=? WHERE singleton=1", (tick,))
             db.execute("DELETE FROM namespaced_receipts WHERE dedup_until<=?", (tick,))
             db.execute("UPDATE namespaced_receipts SET body=NULL WHERE receipt_until<=? AND body IS NOT NULL", (tick,))
@@ -176,6 +186,8 @@ class IdentityStoreFixture:
             return Outcome.UNKNOWN_KEY
         batch_id = validate_body(body, batch_id)
         digest = hashlib.sha256(body).digest()
+        if self.storage_blocked:
+            return Outcome.STORAGE_CORRUPT
         with self._transaction() as db:
             now, blocked = self._clock(db)
             if blocked:
@@ -187,10 +199,10 @@ class IdentityStoreFixture:
             if row is not None:
                 if row[0] is not None:
                     if not live_receipt_valid(batch_id, row[0], row[1]):
-                        return Outcome.STORAGE_CORRUPT
+                        return self._block_storage()
                     return Outcome.DUPLICATE_RECEIPT if row[0] == body else Outcome.CONFLICT
                 if type(row[1]) is not bytes or len(row[1]) != 32:
-                    return Outcome.STORAGE_CORRUPT
+                    return self._block_storage()
                 return Outcome.DUPLICATE_TOMBSTONE if hmac.compare_digest(row[1], digest) else Outcome.CONFLICT
             count = db.execute(
                 "SELECT count(*) FROM namespaced_receipts WHERE device=?", (device,)
