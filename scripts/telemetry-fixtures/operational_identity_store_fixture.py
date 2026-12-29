@@ -28,6 +28,36 @@ _REVOKED = frozenset(("a-revoked",))
 _EXPIRED = frozenset(("a-expired",))
 
 
+# DDL is a deliberately exact fixed fixture contract. Existing DBs may have
+# whitespace differences, but not altered constraints, triggers or indexes.
+_SCHEMA = {
+    "trusted_clock": """CREATE TABLE trusted_clock (
+                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                        tick INTEGER NOT NULL CHECK(tick>=0),
+                        blocked INTEGER NOT NULL CHECK(blocked IN (0,1))
+                    )""",
+    "namespaced_receipts": """CREATE TABLE namespaced_receipts (
+                        device TEXT NOT NULL CHECK(device IN ('device-a','device-b')),
+                        batch_id TEXT NOT NULL CHECK(length(batch_id)=36),
+                        body BLOB CHECK(body IS NULL OR length(body) BETWEEN 1 AND 1024),
+                        digest BLOB NOT NULL CHECK(length(digest)=32),
+                        receipt_until INTEGER NOT NULL CHECK(receipt_until>=0),
+                        dedup_until INTEGER NOT NULL CHECK(dedup_until>receipt_until),
+                        PRIMARY KEY(device,batch_id)
+                    ) WITHOUT ROWID""",
+}
+
+
+def verify_schema(db):
+    actual = db.execute("SELECT type,name,tbl_name,sql FROM sqlite_master").fetchall()
+    expected = {("table", name, name, " ".join(sql.split()))
+                for name, sql in _SCHEMA.items()}
+    observed = {(kind, name, table, " ".join(sql.split()) if sql is not None else None)
+                for kind, name, table, sql in actual}
+    if observed != expected or len(actual) != len(expected):
+        raise ValueError("unexpected fixture schema")
+
+
 class Outcome(enum.Enum):
     NEW = "new"
     DUPLICATE_RECEIPT = "duplicate_receipt"
@@ -67,37 +97,18 @@ class IdentityStoreFixture:
         if (not stat.S_ISDIR(metadata.st_mode) or stat.S_IMODE(metadata.st_mode) != 0o700
                 or metadata.st_uid != os.geteuid()):
             raise ValueError("private owner fixture directory required")
+        new_file = not (directory / "identity.sqlite").exists()
         self.path, self.connection = _open_fixture_database(directory, "identity.sqlite")
         try:
             with self._transaction() as db:
-                tables = {row[0] for row in db.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )}
-                if tables and tables != {"trusted_clock", "namespaced_receipts"}:
-                    raise ValueError("unexpected fixture schema")
-                # Only an entirely new schema may initialize the high-water
-                # clock. Never silently reset a missing persisted latch.
-                fresh = not tables
-                db.execute("""
-                    CREATE TABLE IF NOT EXISTS trusted_clock (
-                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                        tick INTEGER NOT NULL CHECK(tick>=0),
-                        blocked INTEGER NOT NULL CHECK(blocked IN (0,1))
-                    )
-                """)
-                if fresh:
+                if new_file:
+                    # Never treat an existing empty database as a new clock.
+                    if db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] != 0:
+                        raise ValueError("unexpected fixture schema")
+                    for sql in _SCHEMA.values():
+                        db.execute(sql)
                     db.execute("INSERT INTO trusted_clock VALUES (1,0,0)")
-                db.execute("""
-                    CREATE TABLE IF NOT EXISTS namespaced_receipts (
-                        device TEXT NOT NULL CHECK(device IN ('device-a','device-b')),
-                        batch_id TEXT NOT NULL CHECK(length(batch_id)=36),
-                        body BLOB CHECK(body IS NULL OR length(body) BETWEEN 1 AND 1024),
-                        digest BLOB NOT NULL CHECK(length(digest)=32),
-                        receipt_until INTEGER NOT NULL CHECK(receipt_until>=0),
-                        dedup_until INTEGER NOT NULL CHECK(dedup_until>receipt_until),
-                        PRIMARY KEY(device,batch_id)
-                    ) WITHOUT ROWID
-                """)
+                verify_schema(db)
                 if db.execute("SELECT count(*) FROM trusted_clock").fetchone()[0] != 1:
                     raise ValueError("invalid fixture clock")
                 if db.execute("""
