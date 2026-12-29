@@ -1,0 +1,85 @@
+"""Synthetic receiver tests for EXTRA, real SQLite locks, corrupted header.
+
+These tests never access existing databases or start a production receiver.
+"""
+import sqlite3
+import tempfile
+import unittest
+import uuid
+
+from test_operational_receiver_prototype import (
+    IdentityStoreFixture, OLD, ReceiverPrototype, batch, send,
+)
+
+
+def enable_extra(store):
+    db = store.connection
+    db.execute("PRAGMA synchronous=EXTRA")
+    if db.execute("PRAGMA synchronous").fetchone()[0] != 3:
+        raise AssertionError("SQLite EXTRA not enabled")
+    if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
+        raise AssertionError("rollback DELETE not enabled")
+
+
+class ReceiverStorageFaultTests(unittest.TestCase):
+    def test_extra_read_lock_commit_busy_then_exact_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first, pending = str(uuid.uuid4()), str(uuid.uuid4())
+            first_body, pending_body = batch(first, "voice_ready"), batch(pending, "voice_ready")
+            with IdentityStoreFixture(directory) as store, ReceiverPrototype(store, (OLD,)) as server:
+                enable_extra(store)
+                self.assertEqual(send(server, first, first_body), (204, [first], b""))
+                # Separate connection holds a SHARED lock; INSERT may succeed
+                # but COMMIT needs EXCLUSIVE. No synthetic trigger.
+                reader = sqlite3.connect(store.path, isolation_level=None, timeout=0.1)
+                try:
+                    reader.execute("BEGIN")
+                    self.assertEqual(reader.execute("SELECT COUNT(*) FROM namespaced_receipts").fetchone()[0], 1)
+                    # Isolated test deadline shorter than the HTTP client.
+                    store.connection.execute("PRAGMA busy_timeout=100")
+                    statements = []
+                    store.connection.set_trace_callback(
+                        lambda sql: statements.append(sql.strip().split()[0].upper())
+                    )
+                    try:
+                        self.assertEqual(send(server, pending, pending_body), (503, [], b""))
+                    finally:
+                        store.connection.set_trace_callback(None)
+                    self.assertIn("INSERT", statements)
+                    self.assertIn("COMMIT", statements)
+                    self.assertIn("ROLLBACK", statements)
+                    self.assertFalse(store.connection.in_transaction)
+                    self.assertEqual(reader.execute("SELECT COUNT(*) FROM namespaced_receipts").fetchone()[0], 1)
+                finally:
+                    reader.close()
+                self.assertEqual(store.count(), 1)
+                self.assertEqual(send(server, first, first_body), (204, [first], b""))
+                self.assertEqual(send(server, pending, pending_body), (204, [pending], b""))
+                self.assertEqual(send(server, pending, pending_body), (204, [pending], b""))
+                self.assertEqual(store.count(), 2)
+                self.assertEqual(store.connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            with IdentityStoreFixture(directory) as store, ReceiverPrototype(store, (OLD,)) as server:
+                enable_extra(store)  # synchronous applies per connection
+                self.assertEqual(send(server, pending, pending_body), (204, [pending], b""))
+                self.assertEqual(store.count(), 2)
+
+    def test_corrupt_header_refuses_startup_without_reinitializing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first = str(uuid.uuid4())
+            with IdentityStoreFixture(directory) as store, ReceiverPrototype(store, (OLD,)) as server:
+                enable_extra(store)
+                self.assertEqual(send(server, first, batch(first, "voice_ready")), (204, [first], b""))
+                path = store.path
+            # Corrupt only a fresh synthetic database created by this test.
+            with path.open("r+b") as file:
+                file.write(b"CORRUPT-FIXTURE!")
+            corrupted = path.read_bytes()
+            with self.assertRaises(sqlite3.DatabaseError):
+                IdentityStoreFixture(directory)
+            self.assertEqual(path.read_bytes(), corrupted)
+            # No blank replacement DB or listener established.
+            self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+
+
+if __name__ == "__main__":
+    unittest.main()
