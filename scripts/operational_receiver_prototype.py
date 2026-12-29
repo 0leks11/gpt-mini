@@ -1,0 +1,127 @@
+"""Opt-in loopback prototype composing the existing synthetic receiver fixtures.
+
+Requires the nested mini-assistant/scripts directory on PYTHONPATH. There is
+no entry point, real key loader, or listener until explicitly constructed.
+One thread owns the listener and store, including fixture clock advances.
+"""
+from dataclasses import dataclass
+import hmac
+import re
+import sqlite3
+
+from operational_collector_fixture import (
+    AUTH_DOMAIN, AUTH_HEADER, BODY_CAP, CollectorHandler, LoopbackCollector,
+)
+from operational_identity_store_fixture import IdentityStoreFixture, MAX_TICK, Outcome
+
+
+@dataclass(frozen=True, repr=False)
+class FixtureKey:
+    slot: str
+    secret: bytes
+    not_before: int
+    expires_at: int
+    revoked: bool = False
+
+
+class ReceiverHandler(CollectorHandler):
+    def send_error(self, code, *_args, **_kwargs):
+        # BaseHTTPRequestHandler can echo request-controlled data in errors.
+        self._finish(code)
+
+    def handle_expect_100(self):
+        self._finish(417)
+        return False
+
+    def do_POST(self):
+        if self.path != "/operational-events/v1":
+            self._finish(404)
+            return
+        if self.requestline != "POST /operational-events/v1 HTTP/1.1":
+            self._finish(400)
+            return
+        try:
+            if any(name in self.headers for name in ("Transfer-Encoding", "Content-Encoding")):
+                raise ValueError
+            if self._single("Content-Type") != "application/json":
+                raise ValueError
+            length_text = self._single("Content-Length")
+            if re.fullmatch(r"[0-9]{1,4}", length_text) is None or int(length_text) == 0:
+                raise ValueError
+            length = int(length_text)
+            if length > BODY_CAP:
+                self._finish(413)
+                return
+            batch_id = self._single("Idempotency-Key")
+            if re.fullmatch(r"[0-9a-f-]{36}", batch_id) is None:
+                raise ValueError
+            tags = self.headers.get_all(AUTH_HEADER, [])
+            if len(tags) != 1 or re.fullmatch(r"[0-9a-f]{64}", tags[0]) is None:
+                self._finish(401)
+                return
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise ValueError
+            status = self.server._submit(batch_id, body, tags[0])
+            self._finish(status, batch_id if status == 204 else None)
+        except ValueError:
+            self._finish(400)
+        except sqlite3.Error:
+            self._finish(503)
+        except OSError:
+            self.close_connection = True
+
+
+class ReceiverPrototype(LoopbackCollector):
+    """Fixed loopback listener with a bounded, immutable synthetic key set.
+
+    The current client sends no key ID. Check every configured slot, including
+    inactive ones, and accept only an eligible match. The two fixture devices
+    have distinct namespaces; two A slots model a bounded rotation overlap.
+    """
+
+    def __init__(self, store, keys):
+        if not isinstance(store, IdentityStoreFixture):
+            raise ValueError("synthetic identity store required")
+        if type(keys) not in (list, tuple) or not 1 <= len(keys) <= 3:
+            raise ValueError("invalid synthetic key set")
+        slots = set()
+        secrets = set()
+        for key in keys:
+            if (type(key) is not FixtureKey
+                    or key.slot not in ("a-current", "a-rotated", "b-current")
+                    or type(key.secret) is not bytes or len(key.secret) != 32
+                    or type(key.not_before) is not int or type(key.expires_at) is not int
+                    or not 0 <= key.not_before < key.expires_at <= MAX_TICK
+                    or type(key.revoked) is not bool
+                    or key.slot in slots or key.secret in secrets):
+                raise ValueError("invalid synthetic key set")
+            slots.add(key.slot)
+            secrets.add(key.secret)
+        self._keys = tuple(keys)
+        super().__init__(store, ReceiverHandler)
+
+    def handle_error(self, *_):
+        # The prototype has no request or exception logging.
+        pass
+
+    def _submit(self, batch_id, body, tag):
+        received = bytes.fromhex(tag)
+        message = AUTH_DOMAIN + batch_id.encode("ascii") + b"\n" + body
+        now, blocked = self.store.clock()
+        slot = None
+        for key in self._keys:
+            expected = hmac.digest(key.secret, message, "sha256")
+            matched = hmac.compare_digest(expected, received)
+            if matched and not key.revoked and key.not_before <= now < key.expires_at:
+                slot = key.slot
+        if slot is None:
+            return 401
+        if blocked:
+            return 503
+        outcome = self.store.accept(slot, batch_id, body)
+        if outcome in (Outcome.NEW, Outcome.DUPLICATE_RECEIPT, Outcome.DUPLICATE_TOMBSTONE):
+            return 204
+        if outcome is Outcome.CONFLICT:
+            return 409
+        return 503
