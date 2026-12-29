@@ -7,6 +7,7 @@ fixture inputs, not a real authentication or administration API.
 from contextlib import contextmanager
 import enum
 import hashlib
+import hmac
 import os
 import pathlib
 import stat
@@ -39,6 +40,18 @@ class Outcome(enum.Enum):
     CLOCK_BLOCKED = "clock_blocked"
     CLOCK_RANGE = "clock_range"
     CLOCK_ADVANCED = "clock_advanced"
+    STORAGE_CORRUPT = "storage_corrupt"
+
+
+def live_receipt_valid(batch_id, body, digest):
+    if type(body) is not bytes or type(digest) is not bytes or len(digest) != 32:
+        return False
+    try:
+        if validate_body(body, batch_id) != batch_id:
+            return False
+    except ValueError:
+        return False
+    return hmac.compare_digest(hashlib.sha256(body).digest(), digest)
 
 
 class IdentityStoreFixture:
@@ -129,6 +142,13 @@ class IdentityStoreFixture:
                 # Do not throw and roll back this fail-closed decision.
                 db.execute("UPDATE trusted_clock SET blocked=1 WHERE singleton=1")
                 return Outcome.CLOCK_BLOCKED
+            # Do not erase a corrupt live payload by expiring it into a
+            # tombstone. Abort before mutating time or receipts.
+            for identifier, body, digest in db.execute(
+                "SELECT batch_id,body,digest FROM namespaced_receipts WHERE body IS NOT NULL"
+            ):
+                if not live_receipt_valid(identifier, body, digest):
+                    return Outcome.STORAGE_CORRUPT
             db.execute("UPDATE trusted_clock SET tick=? WHERE singleton=1", (tick,))
             db.execute("DELETE FROM namespaced_receipts WHERE dedup_until<=?", (tick,))
             db.execute("UPDATE namespaced_receipts SET body=NULL WHERE receipt_until<=? AND body IS NOT NULL", (tick,))
@@ -155,8 +175,12 @@ class IdentityStoreFixture:
             ).fetchone()
             if row is not None:
                 if row[0] is not None:
+                    if not live_receipt_valid(batch_id, row[0], row[1]):
+                        return Outcome.STORAGE_CORRUPT
                     return Outcome.DUPLICATE_RECEIPT if row[0] == body else Outcome.CONFLICT
-                return Outcome.DUPLICATE_TOMBSTONE if row[1] == digest else Outcome.CONFLICT
+                if type(row[1]) is not bytes or len(row[1]) != 32:
+                    return Outcome.STORAGE_CORRUPT
+                return Outcome.DUPLICATE_TOMBSTONE if hmac.compare_digest(row[1], digest) else Outcome.CONFLICT
             count = db.execute(
                 "SELECT count(*) FROM namespaced_receipts WHERE device=?", (device,)
             ).fetchone()[0]
