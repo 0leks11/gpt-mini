@@ -2,6 +2,7 @@
 
 These tests never access existing databases or start a production receiver.
 """
+import hashlib
 import sqlite3
 import tempfile
 import unittest
@@ -79,6 +80,32 @@ class ReceiverStorageFaultTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), corrupted)
             # No blank replacement DB or listener established.
             self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+
+
+    def test_sqlite_integrity_does_not_prove_accepted_body_digest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identifier = str(uuid.uuid4())
+            body = batch(identifier, "voice_ready")
+            with IdentityStoreFixture(directory) as store, ReceiverPrototype(store, (OLD,)) as server:
+                self.assertEqual(send(server, identifier, body), (204, [identifier], b""))
+                path = store.path
+            raw = path.read_bytes()
+            self.assertEqual(raw.count(body), 1)
+            # Change only one actual persisted payload byte, not SQLite layout.
+            changed = body.replace(b"voice_ready", b"voice_rebdy")
+            self.assertEqual(len(body), len(changed))
+            offset = raw.index(body)
+            with path.open("r+b") as f:
+                f.seek(offset)
+                f.write(changed)
+            with IdentityStoreFixture(directory) as store:
+                self.assertEqual(store.connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                stored_body, stored_digest = store.connection.execute(
+                    "SELECT body,digest FROM namespaced_receipts WHERE batch_id=?", (identifier,)
+                ).fetchone()
+                self.assertEqual(stored_body, changed)
+                self.assertEqual(stored_digest, hashlib.sha256(body).digest())
+                self.assertNotEqual(hashlib.sha256(stored_body).digest(), stored_digest)
 
 
 if __name__ == "__main__":
