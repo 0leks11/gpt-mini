@@ -31,3 +31,10 @@ with the actual body. Startup must validate both structural integrity and
 application-level invariants. This is a demonstrated gap, not a fix.
 Standalone public suite 23/23; the three storage-fault tests also passed
 on isolated ARMv7 Linux.
+
+The prototype now rejects mismatched live receipt digests, invalid receipt
+invariants and duplicate identities at startup before binding. It checks a
+single read snapshot. A blocked clock continues to deny authenticated
+writes. Standalone suite 26/26, isolated ARMv7 storage faults 6/6.
+No claim of tamper-proof storage: a writer who can recompute a digest or
+restore an older DB can defeat unkeyed application-level checks.
