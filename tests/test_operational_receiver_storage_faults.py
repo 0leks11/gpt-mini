@@ -9,7 +9,7 @@ import unittest
 import uuid
 
 from test_operational_receiver_prototype import (
-    IdentityStoreFixture, OLD, NEXT, ReceiverPrototype, batch, send,
+    IdentityStoreFixture, OLD, NEXT, OTHER, ReceiverPrototype, batch, send,
 )
 
 
@@ -165,10 +165,15 @@ class ReceiverStorageFaultTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             identifier = str(uuid.uuid4())
             body = batch(identifier, "voice_ready")
-            with IdentityStoreFixture(directory) as store, ReceiverPrototype(store, (OLD, NEXT)) as server:
+            with IdentityStoreFixture(directory) as store, ReceiverPrototype(store, (OLD, NEXT, OTHER)) as server:
                 self.assertEqual(send(server, identifier, body), (204, [identifier], b""))
                 store.connection.execute("UPDATE namespaced_receipts SET digest=?", (b"x" * 32,))
                 self.assertEqual(send(server, identifier, body), (503, [], b""))
+                another = str(uuid.uuid4())
+                another_body = batch(another, "voice_ready")
+                self.assertEqual(send(server, another, another_body, key=OTHER), (503, [], b""))
+                self.assertEqual(send(server, another, another_body, key=None), (401, [], b""))
+                self.assertTrue(store.storage_blocked)
                 self.assertEqual(store.advance(2).value, "storage_corrupt")
                 self.assertEqual(store.clock(), (0, 0))
                 self.assertEqual(store.connection.execute("SELECT body FROM namespaced_receipts").fetchone()[0], body)
