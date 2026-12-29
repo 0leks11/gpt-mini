@@ -154,6 +154,33 @@ class ReceiverTests(unittest.TestCase):
                 self.assertEqual(send(server, id1, body), (204, [id1], b""))
                 self.assertEqual(store.count(), 1)
 
+    def test_sqlite_page_exhaustion_preserves_receipts_and_retries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first = str(uuid.uuid4())
+            first_body = batch(first, "voice_ready")
+            pending = str(uuid.uuid4())
+            pending_body = batch(pending, *("alarm_scheduler_unavailable",) * 32)
+            with IdentityStoreFixture(directory) as store, ReceiverPrototype(store, (OLD, OTHER)) as server:
+                self.assertEqual(send(server, first, first_body), (204, [first], b""))
+                db = store.connection
+                pages = db.execute("PRAGMA page_count").fetchone()[0]
+                original_cap = db.execute("PRAGMA max_page_count").fetchone()[0]
+                self.assertEqual(db.execute(f"PRAGMA max_page_count={pages}").fetchone()[0], pages)
+                # A near-limit valid envelope requires another SQLite page; no
+                # synthetic trigger or monkey-patched database failure.
+                self.assertEqual(send(server, pending, pending_body, key=OTHER), (503, [], b""))
+                self.assertEqual(store.count(), 1)
+                self.assertEqual(send(server, first, first_body), (204, [first], b""))
+                self.assertEqual(store.count(), 1)
+                self.assertEqual(db.execute(f"PRAGMA max_page_count={original_cap}").fetchone()[0], original_cap)
+                self.assertEqual(send(server, pending, pending_body, key=OTHER), (204, [pending], b""))
+                self.assertEqual(send(server, pending, pending_body, key=OTHER), (204, [pending], b""))
+                self.assertEqual(store.count(), 2)
+            with IdentityStoreFixture(directory) as reopened, ReceiverPrototype(reopened, (OLD, OTHER)) as server:
+                self.assertEqual(send(server, first, first_body), (204, [first], b""))
+                self.assertEqual(send(server, pending, pending_body, key=OTHER), (204, [pending], b""))
+                self.assertEqual(reopened.count(), 2)
+
     def test_bad_or_ambiguous_key_sets_refused_before_listener(self):
         with tempfile.TemporaryDirectory() as directory, IdentityStoreFixture(directory) as store:
             for keys in ((), (OLD, OLD), (OLD, FixtureKey("b-current", OLD.secret, 0, 20)),
