@@ -144,7 +144,7 @@ class ReceiverStorageFaultTests(unittest.TestCase):
                 db.execute("DROP TABLE original_receipts")
                 self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
                 self.assertEqual(store.count(), 2)
-                with self.assertRaisesRegex(ValueError, "invariant"):
+                with self.assertRaisesRegex(ValueError, "schema"):
                     ReceiverPrototype(store, (OLD,))
                 self.assertFalse(db.in_transaction)
                 self.assertEqual(store.count(), 2)
@@ -173,6 +173,38 @@ class ReceiverStorageFaultTests(unittest.TestCase):
                 self.assertEqual(store.clock(), (0, 0))
                 self.assertEqual(store.connection.execute("SELECT body FROM namespaced_receipts").fetchone()[0], body)
                 self.assertEqual(store.count(), 1)
+
+
+    def test_startup_rejects_altered_table_without_duplicate_or_data_loss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identifier = str(uuid.uuid4())
+            body = batch(identifier, "voice_ready")
+            with IdentityStoreFixture(directory) as store, ReceiverPrototype(store, (OLD,)) as server:
+                self.assertEqual(send(server, identifier, body), (204, [identifier], b""))
+                db = store.connection
+                db.execute("ALTER TABLE namespaced_receipts RENAME TO original_receipts")
+                db.execute("CREATE TABLE namespaced_receipts AS SELECT * FROM original_receipts")
+                db.execute("DROP TABLE original_receipts")
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                self.assertEqual(store.count(), 1)
+                with self.assertRaisesRegex(ValueError, "schema"):
+                    ReceiverPrototype(store, (OLD,))
+                path = store.path
+            before = path.read_bytes()
+            with self.assertRaisesRegex(ValueError, "schema"):
+                IdentityStoreFixture(directory)
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_startup_refuses_unexpected_trigger_even_with_valid_rows(self):
+        with tempfile.TemporaryDirectory() as directory, IdentityStoreFixture(directory) as store:
+            store.connection.execute("""
+                CREATE TRIGGER unexpected AFTER INSERT ON namespaced_receipts
+                BEGIN SELECT 1; END
+            """)
+            with self.assertRaisesRegex(ValueError, "schema"):
+                ReceiverPrototype(store, (OLD,))
+            self.assertFalse(store.connection.in_transaction)
+            self.assertEqual(store.count(), 0)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ from operational_collector_fixture import (
     AUTH_DOMAIN, AUTH_HEADER, BODY_CAP, CollectorHandler, LoopbackCollector, validate_body,
 )
 from operational_identity_store_fixture import (
-    DEDUP_TICKS, RECEIPT_TICKS, TOMBSTONES_PER_DEVICE, IdentityStoreFixture, MAX_TICK, Outcome,
+    DEDUP_TICKS, RECEIPT_TICKS, TOMBSTONES_PER_DEVICE, IdentityStoreFixture, MAX_TICK, Outcome, verify_schema,
 )
 
 
@@ -36,6 +36,7 @@ def verify_startup_integrity(store):
 
 
 def _verify_startup_snapshot(db):
+    verify_schema(db)
     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
         raise ValueError("fixture database structure invalid")
     clock = db.execute("SELECT singleton,tick,blocked FROM trusted_clock").fetchall()

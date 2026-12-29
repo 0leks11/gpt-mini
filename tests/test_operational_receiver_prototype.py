@@ -143,11 +143,12 @@ class ReceiverTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, IdentityStoreFixture(directory) as store:
             id1 = str(uuid.uuid4())
             body = batch(id1, "storage_write_failed")
-            store.connection.execute("""
-                CREATE TRIGGER fixture_write_refusal BEFORE INSERT ON namespaced_receipts
-                BEGIN SELECT RAISE(ABORT, 'synthetic storage failure'); END
-            """)
             with ReceiverPrototype(store, (OLD,)) as server:
+                # Inject a write fault only after the exact startup schema gate.
+                store.connection.execute("""
+                    CREATE TRIGGER fixture_write_refusal BEFORE INSERT ON namespaced_receipts
+                    BEGIN SELECT RAISE(ABORT, 'synthetic storage failure'); END
+                """)
                 self.assertEqual(send(server, id1, body), (503, [], b""))
                 self.assertEqual(store.count(), 0)
                 store.connection.execute("DROP TRIGGER fixture_write_refusal")
