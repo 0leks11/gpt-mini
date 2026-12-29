@@ -46,3 +46,8 @@ prevents expiry from discarding the invalid body. Standalone suite 29/29,
 ARMv7 storage fault 9/9 and nested fixture 10/10 (also 10/10 on Mac).
 Production provisioning, deliberate migration, trusted restoration, mount
 and filesystem race handling remain separate acceptance gates.
+
+Detected runtime receipt corruption now latches all authenticated ingest
+and clock advance for the lifetime of the synthetic store, including
+unrelated device IDs. Invalid authentication remains 401. The independent
+incident policy across restart and trusted recovery remain unimplemented.
