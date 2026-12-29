@@ -161,5 +161,19 @@ class ReceiverStorageFaultTests(unittest.TestCase):
                 self.assertEqual(store.count(), 0)
 
 
+    def test_live_digest_corruption_returns_no_ack_and_preserves_payload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identifier = str(uuid.uuid4())
+            body = batch(identifier, "voice_ready")
+            with IdentityStoreFixture(directory) as store, ReceiverPrototype(store, (OLD, NEXT)) as server:
+                self.assertEqual(send(server, identifier, body), (204, [identifier], b""))
+                store.connection.execute("UPDATE namespaced_receipts SET digest=?", (b"x" * 32,))
+                self.assertEqual(send(server, identifier, body), (503, [], b""))
+                self.assertEqual(store.advance(2).value, "storage_corrupt")
+                self.assertEqual(store.clock(), (0, 0))
+                self.assertEqual(store.connection.execute("SELECT body FROM namespaced_receipts").fetchone()[0], body)
+                self.assertEqual(store.count(), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
