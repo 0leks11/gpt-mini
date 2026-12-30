@@ -48,10 +48,10 @@ _SCHEMA = {
 }
 
 
-def verify_schema(db):
+def verify_schema(db, extra_schema=None):
     actual = db.execute("SELECT type,name,tbl_name,sql FROM sqlite_master").fetchall()
     expected = {("table", name, name, " ".join(sql.split()))
-                for name, sql in _SCHEMA.items()}
+                for name, sql in (_SCHEMA | (extra_schema or {})).items()}
     observed = {(kind, name, table, " ".join(sql.split()) if sql is not None else None)
                 for kind, name, table, sql in actual}
     if observed != expected or len(actual) != len(expected):
@@ -91,6 +91,8 @@ class IdentityStoreFixture:
     fixed synthetic stable identities; callers cannot supply device IDs.
     Logical body expiry does not prove physical secure erasure.
     """
+    extra_schema = {}
+
     def __init__(self, directory):
         directory = pathlib.Path(directory)
         metadata = directory.lstat()
@@ -106,10 +108,10 @@ class IdentityStoreFixture:
                     # Never treat an existing empty database as a new clock.
                     if db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] != 0:
                         raise ValueError("unexpected fixture schema")
-                    for sql in _SCHEMA.values():
+                    for sql in (_SCHEMA | self.extra_schema).values():
                         db.execute(sql)
                     db.execute("INSERT INTO trusted_clock VALUES (1,0,0)")
-                verify_schema(db)
+                verify_schema(db, self.extra_schema)
                 if db.execute("SELECT count(*) FROM trusted_clock").fetchone()[0] != 1:
                     raise ValueError("invalid fixture clock")
                 if db.execute("""

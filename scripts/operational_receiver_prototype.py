@@ -30,13 +30,13 @@ def verify_startup_integrity(store):
     # from advancing the clock between the clock and receipt queries.
     db.execute("BEGIN")
     try:
-        _verify_startup_snapshot(db)
+        _verify_startup_snapshot(db, store.extra_schema)
     finally:
         db.execute("ROLLBACK")
 
 
-def _verify_startup_snapshot(db):
-    verify_schema(db)
+def _verify_startup_snapshot(db, extra_schema):
+    verify_schema(db, extra_schema)
     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
         raise ValueError("fixture database structure invalid")
     clock = db.execute("SELECT singleton,tick,blocked FROM trusted_clock").fetchall()

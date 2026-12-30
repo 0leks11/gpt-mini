@@ -51,3 +51,30 @@ Detected runtime receipt corruption now latches all authenticated ingest
 and clock advance for the lifetime of the synthetic store, including
 unrelated device IDs. Invalid authentication remains 401. The independent
 incident policy across restart and trusted recovery remain unimplemented.
+
+## Synthetic acknowledged-prefix checkpoint
+
+A separate, private-mode control directory now contains a bounded synthetic
+checkpoint with generation, logical clock and state/transition digests.
+The loopback fixture commits the SQLite receipt first, then publishes the
+checkpoint with file and directory sync before returning an ACK. Uncertain
+publication denies ACK and latches the fixture; an unchanged duplicate
+does not rewrite the checkpoint. The state commitment covers the stable
+synthetic device namespace, body/digest, and receipt/deduplication bounds.
+Logical expiry changes the commitment without retaining expired payloads.
+This remains a test fixture with no service entry point or real credentials.
+
+Run the standalone witness tests with:
+
+`python3 -B -m unittest discover -s tests -p 'test_operational_witness_fixture.py' -v`
+
+The nine tests include a deliberately matching older database/checkpoint
+pair that loses acknowledged history: it can reopen under the local witness
+alone. A test-only exact external pin rejects the old pair before binding.
+A higher-generation fork is not proof of extension of a previously trusted
+prefix. These are explicit counterexamples, not functionality claimed
+as deployed or solved. The external pin selection in the tests is not
+a production provisioned authority. Independent failure domains, trusted
+time/rollback-proof external authority, authenticated provision/rotation
+and recovery, physical durability and quota admission remain open.
+No firmware, actual telemetry, device or server connection is involved.
